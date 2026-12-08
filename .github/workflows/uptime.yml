@@ -1,0 +1,53 @@
+name: Uptime
+
+# Every five minutes, from outside: does everything a writer or an installed
+# inkk reaches answer? The service (https://inkk.site, on Railway), the
+# website (https://www.inkk.site, on Vercel), the Mac download, and each
+# update feed with the file it points at. A server can't report its own death
+# (OPERATIONS.md in inkk, "Alerts"). A failed scheduled run emails whoever
+# last changed this schedule. This repository is public, so its runs cost
+# nothing. GitHub may start a scheduled run a few minutes late.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  answer:
+    name: inkk answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Each address, three tries 45 seconds apart before it counts as down
+        run: |
+          down=0
+          try() {  # try <what> <url>: 200 (or 206 for a file's first byte) within three tries
+            code=000
+            for attempt in 1 2 3; do
+              code=$(curl -s -L -r 0-0 -o /dev/null -w '%{http_code}' --max-time 20 "$2" || true)
+              case $code in 200|206) break;; esac
+              [ $attempt -lt 3 ] && sleep 45
+            done
+            case $code in
+              200|206) echo "$1: $code";;
+              *) echo "::error::$1 ($2) answered $code three times"; down=1;;
+            esac
+          }
+          try "the service" https://inkk.site/health
+          try "the service, ready" https://inkk.site/ready
+          try "the website" https://www.inkk.site/
+          try "the Mac download" https://github.com/inkk-technologies/inkk-releases/releases/latest/download/inkk-mac.dmg
+          for feed in latest windows-x64 windows-arm64; do
+            entry=$(curl -sf --max-time 20 "https://raw.githubusercontent.com/inkk-technologies/inkk-releases/main/next/$feed.json" || true)
+            [ -z "$entry" ] && [ "$feed" = windows-arm64 ] && continue   # no Arm feed until its installer ships
+            url=$(printf '%s' "$entry" | jq -r '.url // empty' 2>/dev/null || true)
+            if [ -z "$url" ]; then echo "::error::next/$feed.json has no url"; down=1; continue; fi
+            try "the $feed feed's file" "$url"
+          done
+          exit $down
